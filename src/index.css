@@ -1,0 +1,98 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --synco-accent: #2563EB;
+  --synco-accent-hover: #1D4ED8;
+  --synco-accent-rgb: 37, 99, 235;
+  --synco-success: #00BB7F;
+
+  /* NexZen Crisp Light Palette */
+  --synco-bg: #FAFAFC;
+  --synco-surface: #FFFFFF;
+  --synco-surface-elevated: #F4F4F6;
+  --synco-glass: rgba(255, 255, 255, 0.78);
+  --synco-border: #E4E4E7;
+  --synco-border-subtle: rgba(9, 9, 11, 0.06);
+  --synco-text: #09090B;
+  --synco-text-muted: #52525B;
+  --synco-text-subtle: #71717A;
+  --synco-shadow-nav: 0 8px 30px rgba(37, 99, 235, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
+}
+
+.dark {
+  /* NexLnk Deep Obsidian Dark Palette */
+  --synco-bg: #050505;
+  --synco-surface: #0B0B0D;
+  --synco-surface-elevated: #141418;
+  --synco-glass: rgba(11, 11, 13, 0.78);
+  --synco-border: #222228;
+  --synco-border-subtle: rgba(255, 255, 255, 0.07);
+  --synco-text: #F4F4F5;
+  --synco-text-muted: #A1A1AA;
+  --synco-text-subtle: #71717A;
+  --synco-shadow-nav: 0 10px 32px rgba(0, 0, 0, 0.55), 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  background-color: var(--synco-bg);
+  color: var(--synco-text);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+::selection {
+  background-color: var(--synco-accent);
+  color: #ffffff;
+}
+
+.dark ::selection {
+  background-color: #ffffff;
+  color: #050505;
+}
+
+@keyframes synco-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(260%);
+  }
+}
+
+.animate-synco-indeterminate {
+  animation: synco-indeterminate 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-synco-indeterminate {
+    animation: none;
+  }
+}

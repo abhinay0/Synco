@@ -1,0 +1,6 @@
+{
+  "name": "Synco",
+  "description": "Synco — Universal Video, Music, Playlist & Channel Downloader.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
