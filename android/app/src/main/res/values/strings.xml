@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Synco</string>
+    <string name="title_activity_main">Synco</string>
+    <string name="package_name">com.example.synco</string>
+    <string name="custom_url_scheme">com.example.synco</string>
+</resources>
