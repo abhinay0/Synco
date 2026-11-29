@@ -21,6 +21,14 @@ import {
   BackgroundDownloadManager,
   ForegroundServiceState,
 } from '../services/backgroundDownloadManager';
+import { resolveMetadataClientSide, safeFetchJson } from '../services/safeFetch';
+import {
+  hasNativeSyncoDownloader,
+  isNativeCapacitorApp,
+  nativeGetDiagnostics,
+  nativeGetInfo,
+  nativeUpdateEngine,
+} from '../services/nativeDownloaderBridge';
 
 function hexToRgbTuple(hex: string): string {
   const clean = hex.replace('#', '');
@@ -83,6 +91,8 @@ interface AppStateContextValue extends PersistedSettings {
   requestNotificationPermission: () => Promise<NotificationPermission | 'unsupported'>;
   exportHiveSnapshot: () => Promise<void>;
   refreshDiagnostics: () => Promise<void>;
+  hasNativeEngine: boolean;
+  updateNativeEngine: () => Promise<void>;
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -202,27 +212,68 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const refreshDiagnostics = useCallback(async () => {
     setIsCheckingDiagnostics(true);
     try {
-      const backendParam = encodeURIComponent(settingsRef.current.backendUrl || 'builtin');
-      const res = await fetch(`/api/diagnostics?backendUrl=${backendParam}`);
-      if (res.ok) {
-        const data = (await res.json()) as EngineDiagnostics;
-        setDiagnostics(data);
+      const customBackend =
+        settingsRef.current.backendUrl && settingsRef.current.backendUrl !== 'builtin'
+          ? settingsRef.current.backendUrl.replace(/\/+$/, '')
+          : '';
+
+      // 1. Prefer Native Android on-device diagnostics when running inside Synco APK
+      if (hasNativeSyncoDownloader() && !customBackend) {
+        const nativeDiag = await nativeGetDiagnostics();
+        if (nativeDiag) {
+          setDiagnostics(nativeDiag);
+          return;
+        }
       }
-    } catch {
+
+      // 2. Try built-in Express `/api/diagnostics` safely
+      const backendParam = encodeURIComponent(settingsRef.current.backendUrl || 'builtin');
+      const res = await safeFetchJson<EngineDiagnostics>(`/api/diagnostics?backendUrl=${backendParam}`);
+      if (res.ok && res.data) {
+        setDiagnostics(res.data);
+        return;
+      }
+
+      // 3. If SPA fallback (Capacitor WebView) with a custom backend URL, ping custom backend directly
+      if (res.isHtmlFallback && customBackend) {
+        const directRes = await safeFetchJson<Record<string, unknown>>(`${customBackend}/health`);
+        setDiagnostics({
+          ytDlpAvailable: directRes.ok,
+          ytDlpVersion: directRes.ok ? 'Remote Backend' : 'Unavailable',
+          ffmpegAvailable: directRes.ok,
+          jsRuntimeName: 'Remote API',
+          jsRuntimePath: customBackend,
+          backendReachable: directRes.ok,
+          backendLabel: customBackend,
+          platformLabel: isNativeCapacitorApp() ? 'Android (Remote)' : 'Web (Remote)',
+        });
+        return;
+      }
+
       setDiagnostics({
         ytDlpAvailable: false,
         ytDlpVersion: 'Unavailable',
         ffmpegAvailable: false,
-        jsRuntimeName: 'Node.js',
-        jsRuntimePath: 'Browser',
+        jsRuntimeName: isNativeCapacitorApp() ? 'Android WebView' : 'Browser',
+        jsRuntimePath: 'Standalone',
         backendReachable: false,
         backendLabel: settingsRef.current.backendUrl,
-        platformLabel: 'Web',
+        platformLabel: isNativeCapacitorApp() ? 'Android' : 'Web',
       });
     } finally {
       setIsCheckingDiagnostics(false);
     }
   }, []);
+
+  const updateNativeEngine = useCallback(async () => {
+    const res = await nativeUpdateEngine();
+    if (res) {
+      showToast(res.version ? `yt-dlp updated (${res.version})` : 'yt-dlp is up to date');
+      await refreshDiagnostics();
+    } else {
+      showToast('On-device engine update unavailable');
+    }
+  }, [refreshDiagnostics, showToast]);
 
   useEffect(() => {
     if (!settingsLoaded) return;
@@ -231,30 +282,57 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const fetchVideoInfo = useCallback(
     async (rawUrl: string, parsed: ParsedMediaInput): Promise<VideoInfo> => {
-      const res = await fetch('/api/video-info', {
+      const targetUrl = parsed.cleanUrl || rawUrl;
+
+      // 1. Try built-in Express API safely
+      const res = await safeFetchJson<Partial<VideoInfo> & { error?: string }>('/api/video-info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          url: parsed.cleanUrl || rawUrl,
+          url: targetUrl,
           searchHint: parsed.searchHint,
           backendUrl: settingsRef.current.backendUrl,
         }),
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `Failed to fetch metadata (HTTP ${res.status})`);
+
+      if (res.ok && res.data) {
+        return {
+          title: res.data.title || parsed.searchHint || parsed.displayDomain || 'Media Item',
+          uploader: res.data.uploader || PLATFORM_DISPLAY_NAMES[parsed.platform],
+          thumbnail: res.data.thumbnail || parsed.instantThumbnail || '',
+          duration: res.data.duration || '',
+          url: res.data.url || parsed.cleanUrl,
+          platform: parsed.platform,
+          availableQualities:
+            Array.isArray(res.data.availableQualities) && res.data.availableQualities.length > 0
+              ? res.data.availableQualities
+              : ['Best', '2160p', '1440p', '1080p', '720p', '480p', '360p'],
+        };
       }
+
+      // 2. Fallback to Native Android yt-dlp or CORS-friendly client metadata
+      const clientMeta = await resolveMetadataClientSide(rawUrl, parsed);
+      const nativeMeta = hasNativeSyncoDownloader()
+        ? await nativeGetInfo(targetUrl, false)
+        : null;
+
       return {
-        title: data.title || parsed.searchHint || parsed.displayDomain || 'Media Item',
-        uploader: data.uploader || PLATFORM_DISPLAY_NAMES[parsed.platform],
-        thumbnail: data.thumbnail || parsed.instantThumbnail || '',
-        duration: data.duration || '',
-        url: data.url || parsed.cleanUrl,
+        title:
+          nativeMeta?.title ||
+          clientMeta.title ||
+          parsed.searchHint ||
+          parsed.displayDomain ||
+          'Media Item',
+        uploader:
+          nativeMeta?.uploader ||
+          clientMeta.uploader ||
+          PLATFORM_DISPLAY_NAMES[parsed.platform],
+        thumbnail:
+          nativeMeta?.thumbnail || clientMeta.thumbnail || parsed.instantThumbnail || '',
+        duration: nativeMeta?.duration || clientMeta.duration || '',
+        url: nativeMeta?.url || parsed.cleanUrl,
         platform: parsed.platform,
-        availableQualities:
-          Array.isArray(data.availableQualities) && data.availableQualities.length > 0
-            ? data.availableQualities
-            : ['Best', '2160p', '1440p', '1080p', '720p', '480p', '360p'],
+        availableQualities: ['Best', '2160p', '1440p', '1080p', '720p', '480p', '360p'],
       };
     },
     []
@@ -262,26 +340,53 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const fetchPlaylistInfo = useCallback(
     async (rawUrl: string, parsed: ParsedMediaInput): Promise<PlaylistInfo> => {
-      const res = await fetch('/api/playlist-info', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: parsed.cleanUrl || rawUrl,
+      const targetUrl = parsed.cleanUrl || rawUrl;
+
+      const res = await safeFetchJson<Partial<PlaylistInfo> & { error?: string }>(
+        '/api/playlist-info',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            url: targetUrl,
+            isChannel: parsed.contentType === MediaContentType.channel,
+            backendUrl: settingsRef.current.backendUrl,
+          }),
+        }
+      );
+
+      if (res.ok && res.data) {
+        return {
+          title: res.data.title || parsed.displayDomain || 'Collection',
+          uploader: res.data.uploader || PLATFORM_DISPLAY_NAMES[parsed.platform],
+          thumbnail: res.data.thumbnail || parsed.instantThumbnail || '',
+          url: res.data.url || parsed.cleanUrl,
           isChannel: parsed.contentType === MediaContentType.channel,
-          backendUrl: settingsRef.current.backendUrl,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || `Failed to fetch collection info (HTTP ${res.status})`);
+          entries: Array.isArray(res.data.entries) ? res.data.entries : [],
+        };
       }
+
+      const nativeMeta = hasNativeSyncoDownloader()
+        ? await nativeGetInfo(targetUrl, true)
+        : null;
+      const clientMeta = await resolveMetadataClientSide(rawUrl, parsed);
+
       return {
-        title: data.title || parsed.displayDomain || 'Collection',
-        uploader: data.uploader || PLATFORM_DISPLAY_NAMES[parsed.platform],
-        thumbnail: data.thumbnail || parsed.instantThumbnail || '',
-        url: data.url || parsed.cleanUrl,
+        title: nativeMeta?.title || clientMeta.title || parsed.displayDomain || 'Collection',
+        uploader:
+          nativeMeta?.uploader ||
+          clientMeta.uploader ||
+          PLATFORM_DISPLAY_NAMES[parsed.platform],
+        thumbnail:
+          nativeMeta?.thumbnail || clientMeta.thumbnail || parsed.instantThumbnail || '',
+        url: nativeMeta?.url || parsed.cleanUrl,
         isChannel: parsed.contentType === MediaContentType.channel,
-        entries: Array.isArray(data.entries) ? data.entries : [],
+        entries: Array.isArray(nativeMeta?.entries)
+          ? nativeMeta.entries.map((e, idx) => ({
+              ...e,
+              id: e.id || `native-${idx + 1}`,
+            }))
+          : [],
       };
     },
     []
@@ -372,6 +477,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         requestNotificationPermission: () => managerRef.current!.requestNotificationPermission(),
         exportHiveSnapshot,
         refreshDiagnostics,
+        hasNativeEngine: hasNativeSyncoDownloader(),
+        updateNativeEngine,
       }}
     >
       {children}

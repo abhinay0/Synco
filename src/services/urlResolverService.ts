@@ -383,6 +383,22 @@ export function formatFriendlyError(rawError: string): FriendlyErrorInfo {
   }
 
   if (
+    lower.includes('unexpected token') ||
+    lower.includes('<!doctype') ||
+    lower.includes('html fallback') ||
+    lower.includes('on-device engine') ||
+    lower.includes('no api server')
+  ) {
+    return {
+      summary: 'Download engine not connected in this build.',
+      details: cleanRaw,
+      fixHint:
+        'Install the latest Synco APK with the built-in Android engine, or set a Synco Backend URL in Settings.',
+      isEngineFixable: true,
+    };
+  }
+
+  if (
     lower.includes('backend') ||
     lower.includes('connection refused') ||
     lower.includes('failed to fetch')

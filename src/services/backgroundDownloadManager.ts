@@ -22,6 +22,13 @@ import {
   parseMultipleInputs,
   resolveEffectiveAudioOnly,
 } from './urlResolverService';
+import { resolveMetadataClientSide, safeFetchJson } from './safeFetch';
+import {
+  hasNativeSyncoDownloader,
+  nativeCancelDownload,
+  nativeDownload,
+  nativeGetInfo,
+} from './nativeDownloaderBridge';
 
 export interface ForegroundServiceState {
   isRunning: boolean;
@@ -479,8 +486,28 @@ export class BackgroundDownloadManager {
       let thumbnail = task.thumbnail || parsed.instantThumbnail || '';
       let duration = task.duration || '';
 
+      const useNativeEngine = hasNativeSyncoDownloader();
+      const customBackend =
+        settings.backendUrl && settings.backendUrl !== 'builtin'
+          ? settings.backendUrl.replace(/\/+$/, '')
+          : '';
+
+      // 1A. Fast CORS-friendly metadata resolution (works inside Android APK & browser)
       try {
-        const metaRes = await fetch('/api/video-info', {
+        const clientMeta = await resolveMetadataClientSide(task.rawInput, parsed);
+        if (clientMeta.title && (title === task.resolvedUrl || title === task.rawInput || !title)) {
+          title = clientMeta.title;
+        }
+        if (clientMeta.uploader) subtitle = clientMeta.uploader;
+        if (clientMeta.thumbnail && !thumbnail) thumbnail = clientMeta.thumbnail;
+        if (clientMeta.duration && !duration) duration = clientMeta.duration;
+      } catch {
+        // non-fatal
+      }
+
+      // 1B. Rich metadata from built-in Express server (when running on web server) or native yt-dlp
+      if (!useNativeEngine) {
+        const metaRes = await safeFetchJson<Partial<VideoInfo>>('/api/video-info', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -489,64 +516,208 @@ export class BackgroundDownloadManager {
             backendUrl: settings.backendUrl,
           }),
         });
-        if (metaRes.ok) {
-          const info = (await metaRes.json()) as Partial<VideoInfo>;
-          if (info.title) title = info.title;
-          if (info.uploader) subtitle = info.uploader;
-          if (info.thumbnail) thumbnail = info.thumbnail;
-          if (info.duration) duration = info.duration;
-          await this.updateTaskState(task.id, {
-            title,
-            subtitle,
-            thumbnail,
-            duration,
-            progress: 0.28,
-          });
+        if (metaRes.ok && metaRes.data) {
+          if (metaRes.data.title) title = metaRes.data.title;
+          if (metaRes.data.uploader) subtitle = metaRes.data.uploader;
+          if (metaRes.data.thumbnail) thumbnail = metaRes.data.thumbnail;
+          if (metaRes.data.duration) duration = metaRes.data.duration;
         }
-      } catch {
-        // Proceed with parsed metadata if upstream oEmbed times out
+      } else if (!isDrmMusicService(task.platform) && (!thumbnail || title === parsed.cleanUrl)) {
+        const nativeMeta = await nativeGetInfo(parsed.cleanUrl || task.rawInput, false);
+        if (nativeMeta) {
+          if (nativeMeta.title) title = nativeMeta.title;
+          if (nativeMeta.uploader) subtitle = nativeMeta.uploader;
+          if (nativeMeta.thumbnail) thumbnail = nativeMeta.thumbnail;
+          if (nativeMeta.duration) duration = nativeMeta.duration;
+        }
       }
+
+      await this.updateTaskState(task.id, {
+        title,
+        subtitle,
+        thumbnail,
+        duration,
+        progress: 0.25,
+      });
 
       if (isStopped()) return;
 
-      // Stage 2: Request Media Stream / Download URL
+      const cleanQuality = task.qualityId.replace(/[^0-9]/g, '') || '1080';
+      const safeFile = title.replace(/[/\\?%*:|"<>]/g, '').trim() || 'media';
+      const ext = task.isAudioOnly ? task.audioFormat : 'mp4';
+
+      // Stage 2A: Native On-Device Android Engine (youtubedl-android + FFmpeg + ForegroundService)
+      if (useNativeEngine && !customBackend) {
+        let downloadTarget = task.resolvedUrl || parsed.cleanUrl || task.rawInput;
+        if (
+          isDrmMusicService(task.platform) ||
+          parsed.contentType === 'search'
+        ) {
+          const baseQuery =
+            title && !title.startsWith('http')
+              ? `${subtitle && subtitle !== PLATFORM_DISPLAY_NAMES[task.platform] ? `${subtitle} ` : ''}${title}`
+              : parsed.searchHint || safeFile;
+          downloadTarget = `ytsearch1:${baseQuery.trim()} official audio`;
+        }
+
+        await this.updateTaskState(task.id, {
+          status: DownloadTaskStatus.downloading,
+          progress: 0.3,
+          speed: '',
+          eta: '',
+          statusMessage: task.isAudioOnly
+            ? 'Downloading & converting audio on device...'
+            : 'Downloading video on device...',
+        });
+
+        let lastUiUpdate = 0;
+        const nativeRes = await nativeDownload(
+          {
+            taskId: task.id,
+            url: downloadTarget,
+            title: safeFile,
+            isAudioOnly: task.isAudioOnly,
+            quality: cleanQuality,
+            audioFormat: task.audioFormat,
+            audioBitrate: task.audioBitrate,
+            embedMetadata: task.embedMetadata,
+            downloadSubtitles: task.downloadSubtitles,
+            subfolder: settings.autoCreateSubfolders
+              ? task.isAudioOnly
+                ? 'Music'
+                : 'Videos'
+              : undefined,
+          },
+          (ev) => {
+            if (isStopped()) return;
+            const now = Date.now();
+            if (now - lastUiUpdate < 250 && ev.progress < 99) return;
+            lastUiUpdate = now;
+            const normalized = Math.max(0.3, Math.min(0.98, 0.3 + (Math.max(0, ev.progress) / 100) * 0.68));
+            const etaLabel =
+              ev.eta > 0
+                ? `${Math.floor(ev.eta / 60)}:${String(Math.floor(ev.eta % 60)).padStart(2, '0')}`
+                : '';
+            void this.updateTaskState(task.id, {
+              status: DownloadTaskStatus.downloading,
+              progress: normalized,
+              speed: ev.speed || '',
+              eta: etaLabel,
+              statusMessage:
+                ev.progress >= 99
+                  ? task.isAudioOnly
+                    ? 'Converting & tagging audio...'
+                    : 'Merging video & audio...'
+                  : `Downloading ${Math.round(Math.max(0, ev.progress))}%`,
+            });
+          }
+        );
+
+        if (isStopped()) return;
+        if (!nativeRes.success) {
+          throw new Error(nativeRes.error || 'On-device download failed.');
+        }
+
+        const completedAt = new Date().toISOString();
+        const finishedTask: DownloadTask = {
+          ...task,
+          title,
+          subtitle,
+          thumbnail,
+          duration,
+          status: DownloadTaskStatus.completed,
+          progress: 1,
+          speed: '',
+          eta: '',
+          statusMessage: 'Saved to Downloads/Synco',
+          outputPath:
+            nativeRes.outputPath ||
+            `Downloads/Synco/${task.isAudioOnly ? 'Music' : 'Videos'}/${safeFile}.${ext}`,
+          completedAt,
+        };
+
+        await this.updateTaskState(task.id, finishedTask);
+        if (!this.settingsGetter().incognitoMode) {
+          await syncoHiveDb.putHistoryItem(finishedTask);
+          this.history = [
+            finishedTask,
+            ...this.history.filter((h) => h.id !== finishedTask.id),
+          ].slice(0, 300);
+          this.emit();
+        }
+        this.notifyCompletion(finishedTask);
+        return;
+      }
+
+      // Stage 2B: External Synco Backend OR Built-in Express API (Web / AI Studio)
       await this.updateTaskState(task.id, {
         status: DownloadTaskStatus.downloading,
         progress: 0.42,
         speed: '2.4 MB/s',
         eta: '0:02',
-        statusMessage:
-          settings.backendUrl !== 'builtin'
-            ? 'Streaming via Synco backend...'
-            : 'Extracting stream & packaging...',
+        statusMessage: customBackend
+          ? 'Streaming via Synco backend...'
+          : 'Extracting stream & packaging...',
       });
 
-      const cleanQuality = task.qualityId.replace(/[^0-9]/g, '') || '1080';
-      const dlRes = await fetch('/api/download-url', {
+      const downloadPayload = {
+        url: task.resolvedUrl || parsed.cleanUrl,
+        quality: cleanQuality,
+        audioOnly: task.isAudioOnly,
+        audioFormat: task.audioFormat,
+        backendUrl: settings.backendUrl,
+      };
+
+      let dlRes = await safeFetchJson<{ downloadUrl?: string; error?: string }>('/api/download-url', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          url: task.resolvedUrl || parsed.cleanUrl,
-          quality: cleanQuality,
-          audioOnly: task.isAudioOnly,
-          audioFormat: task.audioFormat,
-          backendUrl: settings.backendUrl,
-        }),
+        body: JSON.stringify(downloadPayload),
       });
+
+      // If `/api/download-url` returned SPA HTML fallback (Capacitor WebView) and a custom backend is set, call custom backend directly
+      if (dlRes.isHtmlFallback && customBackend) {
+        dlRes = await safeFetchJson<{ downloadUrl?: string; error?: string }>(
+          `${customBackend}/download-url`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              url: downloadPayload.url,
+              quality: downloadPayload.quality,
+              audioOnly: downloadPayload.audioOnly,
+              audioFormat: downloadPayload.audioFormat,
+            }),
+          }
+        );
+      }
 
       if (isStopped()) return;
 
-      const dlData = await dlRes.json();
-      if (!dlRes.ok) {
-        throw new Error(dlData.error || `Download failed (HTTP ${dlRes.status})`);
+      if (!dlRes.ok || !dlRes.data) {
+        throw new Error(
+          dlRes.isHtmlFallback
+            ? 'On-device engine not detected and no API server available at this endpoint.'
+            : dlRes.error || `Download failed (HTTP ${dlRes.status || 500})`
+        );
       }
 
-      const directUrl = typeof dlData.downloadUrl === 'string' ? dlData.downloadUrl : '';
+      const directUrl = typeof dlRes.data.downloadUrl === 'string' ? dlRes.data.downloadUrl : '';
 
-      // Smooth progressive updates for responsive live foreground notification
       const progressSteps = [
-        { progress: 0.64, speed: '4.1 MB/s', eta: '0:01', msg: task.isAudioOnly ? 'Encoding audio & tagging cover art...' : 'Muxing video & audio tracks...' },
-        { progress: 0.88, speed: '4.8 MB/s', eta: '0:00', msg: 'Saving record to Hive library...' },
+        {
+          progress: 0.64,
+          speed: '4.1 MB/s',
+          eta: '0:01',
+          msg: task.isAudioOnly
+            ? 'Encoding audio & tagging cover art...'
+            : 'Muxing video & audio tracks...',
+        },
+        {
+          progress: 0.88,
+          speed: '4.8 MB/s',
+          eta: '0:00',
+          msg: 'Saving record to Hive library...',
+        },
       ];
 
       for (const step of progressSteps) {
@@ -573,9 +744,6 @@ export class BackgroundDownloadManager {
       if (isStopped()) return;
 
       const completedAt = new Date().toISOString();
-      const safeFile = title.replace(/[/\\?%*:|"<>]/g, '').trim() || 'media';
-      const ext = task.isAudioOnly ? task.audioFormat : 'mp4';
-
       const finishedTask: DownloadTask = {
         ...task,
         title,
@@ -626,6 +794,9 @@ export class BackgroundDownloadManager {
 
   async pauseTask(id: string) {
     this.pausedIds.add(id);
+    if (hasNativeSyncoDownloader()) {
+      void nativeCancelDownload(id);
+    }
     await this.updateTaskState(id, {
       status: DownloadTaskStatus.paused,
       speed: '',
@@ -646,6 +817,9 @@ export class BackgroundDownloadManager {
 
   async cancelTask(id: string) {
     this.cancelledIds.add(id);
+    if (hasNativeSyncoDownloader()) {
+      void nativeCancelDownload(id);
+    }
     await this.updateTaskState(id, {
       status: DownloadTaskStatus.cancelled,
       speed: '',

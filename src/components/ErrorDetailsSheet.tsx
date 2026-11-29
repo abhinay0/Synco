@@ -41,17 +41,17 @@ export const ErrorDetailsSheet: React.FC<ErrorDetailsSheetProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[540px] rounded-[22px] border border-[var(--synco-border)] bg-[var(--synco-surface)] p-5 shadow-2xl"
+        className="w-full max-w-[540px] rounded-[22px] border border-[var(--synco-border)] bg-[var(--synco-surface)] p-5 shadow-2xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-start justify-between gap-3">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
             <div className="w-9 h-9 rounded-full bg-red-500/15 text-red-400 flex items-center justify-center shrink-0">
               <AlertTriangle className="w-5 h-5" />
             </div>
-            <div>
+            <div className="min-w-0 flex-1">
               <h3 className="text-[16px] font-bold">Download Error Details</h3>
-              <p className="text-[12px] text-[var(--synco-text-muted)] truncate max-w-[360px]">
+              <p className="text-[12px] text-[var(--synco-text-muted)] truncate">
                 {task.title}
               </p>
             </div>
@@ -59,7 +59,7 @@ export const ErrorDetailsSheet: React.FC<ErrorDetailsSheetProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg text-[var(--synco-text-subtle)] hover:text-[var(--synco-text)] cursor-pointer"
+            className="p-1.5 rounded-lg text-[var(--synco-text-subtle)] hover:text-[var(--synco-text)] cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>

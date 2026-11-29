@@ -245,6 +245,11 @@ export const SettingsScreen: React.FC = () => {
           {diag && (
             <div className="px-4 py-3.5 space-y-2 text-[13px]">
               <DiagRow
+                label="yt-dlp"
+                value={diag.ytDlpAvailable ? diag.ytDlpVersion || 'Ready' : 'Offline'}
+                ok={diag.ytDlpAvailable}
+              />
+              <DiagRow
                 label="FFmpeg"
                 value={diag.ffmpegAvailable ? 'Ready' : 'Missing'}
                 ok={diag.ffmpegAvailable}
@@ -255,10 +260,28 @@ export const SettingsScreen: React.FC = () => {
                 ok={Boolean(diag.jsRuntimeName)}
               />
               <DiagRow
-                label="API"
-                value={diag.backendReachable ? 'Connected' : 'Offline'}
+                label="Engine"
+                value={
+                  diag.backendReachable
+                    ? appState.hasNativeEngine && appState.backendUrl === 'builtin'
+                      ? 'On-Device'
+                      : 'Connected'
+                    : 'Offline'
+                }
                 ok={diag.backendReachable}
               />
+              {appState.hasNativeEngine && (
+                <div className="pt-2 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void appState.updateNativeEngine()}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-[var(--synco-border)] text-[12px] font-medium hover:bg-[var(--synco-surface-elevated)] transition-colors cursor-pointer"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Update yt-dlp
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
