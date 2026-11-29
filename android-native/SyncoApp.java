@@ -49,7 +49,7 @@ public class SyncoApp extends Application {
 
                 INIT_EXECUTOR.execute(() -> {
                     try {
-                        YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE);
+                        YoutubeDL.getInstance().updateYoutubeDL(appContext, YoutubeDL.UpdateChannel.STABLE.INSTANCE);
                         Log.i(TAG, "yt-dlp core checked/updated in background");
                     } catch (Throwable t) {
                         Log.w(TAG, "yt-dlp background update skipped: " + t.getMessage());

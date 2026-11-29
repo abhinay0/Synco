@@ -194,7 +194,7 @@ public class SyncoDownloaderPlugin extends Plugin {
             try {
                 YoutubeDL.UpdateStatus status = YoutubeDL.getInstance().updateYoutubeDL(
                         ctx,
-                        YoutubeDL.UpdateChannel.STABLE
+                        YoutubeDL.UpdateChannel.STABLE.INSTANCE
                 );
                 String version = YoutubeDL.getInstance().version(ctx);
                 JSObject ret = new JSObject();
